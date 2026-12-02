@@ -2,72 +2,57 @@ name: Reusable Init Workflow
 
 on:
   workflow_call:
+    inputs:
+      image_repo:
+        description: "Optional container registry and repository name override"
+        required: false
+        default: ""
+        type: string
     outputs:
-      docker_image_name:
-        description: "Generated Docker Image Name"
-        value: ${{ jobs.init-stage.outputs.docker_image_name }}
-      repo_name:
-        description: "Repository Name"
-        value: ${{ jobs.init-stage.outputs.repo_name }}
-      branch_name:
-        description: "Branch Name"
-        value: ${{ jobs.init-stage.outputs.branch_name }}
+      image_tag:
+        description: "Generated image tag (timestamp-short_sha)"
+        value: ${{ jobs.init-job.outputs.image_tag }}
+      full_image_name:
+        description: "Finalized full image name with tag"
+        value: ${{ jobs.init-job.outputs.full_image_name }}
 
 jobs:
-  init-stage:
+  init-job:
+    name: Checkout and Prepare Artifact Version
     runs-on: ubuntu-latest
+
     outputs:
-      docker_image_name: ${{ steps.generate_name.outputs.docker_image_name }}
-      repo_name: ${{ steps.get_repo.outputs.repo_name }}
-      branch_name: ${{ steps.get_branch.outputs.branch_name }}
+      image_tag: ${{ steps.prep_version.outputs.image_tag }}
+      full_image_name: ${{ steps.prep_version.outputs.full_image_name }}
+
     steps:
-      - name: Checkout Repository
+      - name: Git CheckOut
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
-      - name: Load Pipeline Configuration
-        id: load_config
+      - name: Prepare artifact version
+        id: prep_version
         run: |
-          REPO_VAL=false
-          BRANCH_VAL=false
-          IMAGE_VAL=false
-
-          if [ -f .pipeline/flow.yml ]; then
-            REPO_VAL=$(yq eval '.Init.repoDetails // false' .pipeline/flow.yml 2>/dev/null)
-            BRANCH_VAL=$(yq eval '.Init.branchDetails // false' .pipeline/flow.yml 2>/dev/null)
-            IMAGE_VAL=$(yq eval '.Init.imageVersion // false' .pipeline/flow.yml 2>/dev/null)
+          # Use provided input, or fall back to calling repo (lowercased for Docker compatibility)
+          RAW_REPO="${{ inputs.image_repo }}"
+          if [ -z "$RAW_REPO" ]; then
+            RAW_REPO="${{ github.repository }}"
           fi
+          IMAGE_REPO=$(echo "$RAW_REPO" | tr '[:upper:]' '[:lower:]')
 
-          echo "repo_enabled=${REPO_VAL}" >> $GITHUB_OUTPUT
-          echo "branch_enabled=${BRANCH_VAL}" >> $GITHUB_OUTPUT
-          echo "image_enabled=${IMAGE_VAL}" >> $GITHUB_OUTPUT
+          # Generate UTC timestamp (YYYYMMDD-HHMMSS)
+          TIMESTAMP=$(date -u +"%Y%m%d-%H%M%S")
 
-      - name: Fetch Repository Details
-        id: get_repo
-        if: steps.load_config.outputs.repo_enabled == 'true'
-        run: |
-          # Converted to lowercase using tr
-          REPO_NAME=$(echo "${{ github.repository }}" | cut -d'/' -f2 | tr '[:upper:]' '[:lower:]')
-          echo "repo_name=$REPO_NAME" >> $GITHUB_OUTPUT
-          echo "Fetched repo_name: $REPO_NAME"
+          # Extract the short 7-character Git commit ID
+          SHORT_SHA=$(git rev-parse --short HEAD)
 
-      - name: Fetch Branch Details
-        id: get_branch
-        if: steps.load_config.outputs.branch_enabled == 'true'
-        run: |
-          BRANCH_NAME="${GITHUB_REF_NAME}"
-          SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
-          echo "branch_name=$BRANCH_NAME" >> $GITHUB_OUTPUT
-          echo "short_sha=$SHORT_SHA" >> $GITHUB_OUTPUT
-          echo "Fetched branch_name: $BRANCH_NAME"
+          # Construct tag using timestamp and commit ID only
+          IMAGE_TAG="${TIMESTAMP}-${SHORT_SHA}"
+          FULL_IMAGE_NAME="${IMAGE_REPO}:${IMAGE_TAG}"
 
-      - name: Create Docker Image Name
-        id: generate_name
-        if: steps.load_config.outputs.image_enabled == 'true'
-        run: |
-          # Converted to lowercase using tr to satisfy Docker naming constraints
-          REPO_NAME=$(echo "${{ github.repository }}" | cut -d'/' -f2 | tr '[:upper:]' '[:lower:]')
-          SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
-          TIMESTAMP=$(date +'%d-%m-%Y-%H-%M-%S')
-          IMAGE_NAME="${REPO_NAME}-${TIMESTAMP}-${SHORT_SHA}"
-          echo "docker_image_name=$IMAGE_NAME" >> $GITHUB_OUTPUT
-          echo "Generated Docker Image Name: $IMAGE_NAME"
+          # Export outputs for the caller workflow
+          echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "full_image_name=${FULL_IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+          echo "Finalized Docker Image Name: ${FULL_IMAGE_NAME}"
